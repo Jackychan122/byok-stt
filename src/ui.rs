@@ -56,6 +56,8 @@ pub struct Texts {
     pub all_set_msg: &'static str,
     // Tray menu + balloons
     pub menu_settings: &'static str,
+    /// Tray and bubble menu entry; offered only while a failed take is kept.
+    pub menu_retry: &'static str,
     pub menu_exit: &'static str,
     pub already_title: &'static str,
     pub already_msg: &'static str,
@@ -73,6 +75,8 @@ pub struct Texts {
     pub key_missing_title: &'static str,
     pub key_missing_msg: &'static str,
     pub failed_title: &'static str,
+    /// Appended to a failure balloon while the take can be retried.
+    pub retry_hint: &'static str,
     pub busy_title: &'static str,
     pub busy_msg: &'static str,
     // stt.rs user-facing errors ({host}/{code} are substituted at runtime)
@@ -80,10 +84,13 @@ pub struct Texts {
     pub err_key_rejected: &'static str,
     pub err_rate_limited: &'static str,
     pub err_unreachable: &'static str,
+    /// The audio was sent but the model did not answer in time. `{m}` =
+    /// model name, `{n}` = seconds waited.
+    pub err_timeout: &'static str,
     pub err_dns: &'static str,
 }
 
-const EN: Texts = Texts {
+pub const EN: Texts = Texts {
     settings_title: "byok-stt Settings",
     provider: "Provider:",
     api_base: "API base URL:",
@@ -118,6 +125,7 @@ const EN: Texts = Texts {
     all_set_title: "You're all set!",
     all_set_msg: "Hold {m}+{k} and speak — your words are typed automatically.",
     menu_settings: "Settings",
+    menu_retry: "Retry transcription",
     menu_exit: "Exit",
     already_title: "byok-stt is already running",
     already_msg: "Hold the hotkey to dictate, or right-click the microphone icon in the system tray (it may be inside the ^ hidden-icons overflow).",
@@ -126,23 +134,25 @@ const EN: Texts = Texts {
     empty_title: "Transcription empty",
     empty_msg: "The model returned no text.",
     fell_back_title: "Fallback model used",
-    fell_back_msg: "\"{m}\" answered this time (the primary model failed).",
+    fell_back_msg: "\"{m}\" answered first (the primary model was slow or failed).",
     clip_error: "Clipboard error",
     key_invalid_title: "Invalid API key",
     key_invalid_msg: "The provider rejected the API key (HTTP 401). Update it in tray > Settings.",
     key_missing_title: "API key missing",
     key_missing_msg: "Add your provider API key in tray > Settings.",
     failed_title: "Transcription failed",
+    retry_hint: "Recording kept: right-click the tray or bubble icon > Retry transcription.",
     busy_title: "Still transcribing",
     busy_msg: "Wait for the current transcription to finish.",
     err_no_key: "API key not configured — open Settings from the tray menu.",
     err_key_rejected: "{host} rejected the API key (HTTP {code}). Open Settings and paste a valid key.",
     err_rate_limited: "{host} rate limit reached (HTTP 429). Wait a moment and try again.",
-    err_unreachable: "Cannot reach {host}: the connection timed out or was dropped — the request never reached the server. Check your internet connection, VPN or proxy; this is a network route issue, not a server outage.",
+    err_unreachable: "Cannot reach {host}: the connection failed or the audio could not be sent. Check your internet connection, VPN or proxy.",
+    err_timeout: "The audio was sent to {host}, but \"{m}\" gave no answer within {n} s. Its servers are probably busy: retry, or set a fallback model in Settings.",
     err_dns: "Cannot resolve {host} — check your internet connection.",
 };
 
-const ZH_HK: Texts = Texts {
+pub const ZH_HK: Texts = Texts {
     settings_title: "byok-stt 設定",
     provider: "供應商：",
     api_base: "API 基底網址：",
@@ -177,6 +187,7 @@ const ZH_HK: Texts = Texts {
     all_set_title: "設定完成！",
     all_set_msg: "按住 {m}+{k} 即可說話，說完放開會自動輸入文字。",
     menu_settings: "設定",
+    menu_retry: "重試轉寫",
     menu_exit: "結束",
     already_title: "byok-stt 已在執行中",
     already_msg: "按住快速鍵即可聽寫；或以右鍵點擊系統匣的麥克風圖示（可能隱藏於 ^ 隱藏圖示中）。",
@@ -185,19 +196,21 @@ const ZH_HK: Texts = Texts {
     empty_title: "轉寫結果為空",
     empty_msg: "模型未回傳任何文字。",
     fell_back_title: "已改用後備模型",
-    fell_back_msg: "主模型失敗，本次由「{m}」完成轉寫。",
+    fell_back_msg: "主模型遲遲未回應或失敗，本次由「{m}」完成轉寫。",
     clip_error: "剪貼簿錯誤",
     key_invalid_title: "API 金鑰無效",
     key_invalid_msg: "供應商已拒絕此 API 金鑰（HTTP 401）。請在托盤 > 設定更新。",
     key_missing_title: "缺少 API 金鑰",
     key_missing_msg: "請在托盤 > 設定加入你的供應商 API 金鑰。",
     failed_title: "轉寫失敗",
+    retry_hint: "錄音已保留：右鍵點擊托盤或浮動圖示 → 重試轉寫。",
     busy_title: "轉寫中",
     busy_msg: "請等待目前的轉寫完成。",
     err_no_key: "未設定 API 金鑰 — 請由托盤選單開啟設定。",
     err_key_rejected: "{host} 已拒絕 API 金鑰（HTTP {code}）。請開啟設定並貼上有效金鑰。",
     err_rate_limited: "{host} 已達速率限制（HTTP 429）。請稍候再試。",
-    err_unreachable: "無法連線至 {host}：連線逾時或中斷，請求未送達伺服器。請檢查網絡、VPN 或代理；此為網絡路由問題，並非伺服器故障。",
+    err_unreachable: "無法連線至 {host}：連線失敗或未能傳送音訊。請檢查網絡連線、VPN 或代理。",
+    err_timeout: "音訊已傳送至 {host}，但「{m}」在 {n} 秒內未有回應。該模型的伺服器可能繁忙：請重試，或在設定中配置後備模型。",
     err_dns: "無法解析 {host} — 請檢查網絡連線。",
 };
 

@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -29,12 +29,17 @@ const WMAPP_RELOAD: u32 = WM_APP + 4;
 const WMAPP_PING: u32 = WM_APP + 5;
 /// Toggle mode: Esc pressed during a recording session discards the take.
 const WMAPP_CANCEL: u32 = WM_APP + 6;
+/// The tray or bubble menu asked for the kept take to be transcribed again.
+const WMAPP_RETRY: u32 = WM_APP + 7;
 const TIMER_MAX_REC: usize = 1;
 const MIN_REC: Duration = Duration::from_millis(300);
+/// How long a failed take stays available to "Retry transcription".
+const RETRY_KEEP_FOR: Duration = Duration::from_secs(600);
 static MAX_REC_MS: AtomicUsize = AtomicUsize::new(120_000);
 
 const ID_SETTINGS: i32 = 1001;
 const ID_EXIT: i32 = 1002;
+const ID_RETRY: i32 = 1003;
 
 const IDLE_ICO: &[u8] = include_bytes!("../assets/idle.ico");
 const REC_ICO: &[u8] = include_bytes!("../assets/rec.ico");
@@ -59,6 +64,50 @@ enum Phase {
 
 thread_local! {
     static PHASE: RefCell<Phase> = const { RefCell::new(Phase::Idle) };
+}
+
+/// A take whose transcription failed, kept so the user can retry it from the
+/// tray or bubble menu instead of dictating again. Memory only — never
+/// written to disk; dropped by a successful retry, the next recording, or
+/// after `RETRY_KEEP_FOR`.
+struct Retained {
+    wav: Vec<u8>,
+    at: Instant,
+    in_flight: bool,
+}
+
+thread_local! {
+    static RETAINED: RefCell<Option<Retained>> = const { RefCell::new(None) };
+}
+
+/// True while a failed take is kept and can be transcribed again.
+pub fn can_retry() -> bool {
+    RETAINED.with(|r| pruned(&mut r.borrow_mut()).is_some())
+}
+
+/// Ask the tray to transcribe the kept take again (bubble menu).
+pub fn request_retry() {
+    post_main(WMAPP_RETRY);
+}
+
+/// The kept take for a new attempt, marked in flight; None if there is none.
+fn take_for_retry() -> Option<Vec<u8>> {
+    RETAINED.with(|r| {
+        let mut r = r.borrow_mut();
+        let take = pruned(&mut r)?;
+        take.in_flight = true;
+        Some(take.wav.clone())
+    })
+}
+
+/// Forget an expired or in-flight take and return the one that is left.
+fn pruned(r: &mut Option<Retained>) -> Option<&mut Retained> {
+    if r.as_ref()
+        .is_some_and(|t| t.in_flight || t.at.elapsed() > RETRY_KEEP_FOR)
+    {
+        *r = None;
+    }
+    r.as_mut()
 }
 
 pub fn run() {
@@ -364,6 +413,10 @@ unsafe extern "system" fn wnd_proc(
             on_cancel(hwnd);
             LRESULT(0)
         }
+        WMAPP_RETRY => {
+            on_retry(hwnd);
+            LRESULT(0)
+        }
         WMAPP_PING => {
             balloon(
                 hwnd,
@@ -415,6 +468,8 @@ fn on_start(hwnd: HWND) {
         }
         match audio::start() {
             Ok(rec) => {
+                // A new dictation supersedes whatever was kept for a retry.
+                RETAINED.with(|r| *r.borrow_mut() = None);
                 SESSION_START_MS.store(now_millis(), Ordering::Relaxed);
                 *p = Phase::Recording { recorder: rec };
                 unsafe {
@@ -448,39 +503,23 @@ fn on_stop(hwnd: HWND) {
                     indicator::hide();
                     balloon(hwnd, crate::ui::t().rec_error, &e, true);
                 }
-                Ok((wav, dur)) => {
-                    if dur < MIN_REC {
-                        // Accidental tap — ignore even when nothing was
-                        // captured yet (the stream may not have delivered
-                        // its first callback).
-                        set_icon(hwnd, IDLE_ICO, "idle");
-                        indicator::hide();
-                        winutil::clear_stuck_modifiers();
-                    } else if wav.len() <= 44 {
-                        // 44 bytes = bare WAV header: held long enough but
-                        // the mic stream never delivered a single sample —
-                        // a device problem, unlike a short tap.
-                        logging::log("record stop error: no audio captured");
-                        set_icon(hwnd, IDLE_ICO, "idle");
-                        indicator::hide();
-                        balloon(hwnd, crate::ui::t().mic_error, "no audio captured", true);
-                    } else {
-                        set_icon(hwnd, BUSY_ICO, "transcribing");
-                        indicator::show_busy();
-                        let main = MAIN_HWND.load(Ordering::Relaxed);
-                        std::thread::spawn(move || {
-                            let result = stt::transcribe_wav(&wav);
-                            let raw = Box::into_raw(Box::new(result)) as *mut stt::Transcript;
-                            let _ = PostMessageW(
-                                HWND(main as *mut core::ffi::c_void),
-                                WMAPP_RESULT,
-                                WPARAM(0),
-                                LPARAM(raw as isize),
-                            );
-                        });
-                        PHASE.with(|p| *p.borrow_mut() = Phase::Busy);
-                    }
+                Ok(take) if take.duration < MIN_REC => {
+                    // Accidental tap — ignore even when nothing was captured
+                    // yet (the stream may not have delivered its first
+                    // callback).
+                    set_icon(hwnd, IDLE_ICO, "idle");
+                    indicator::hide();
+                    winutil::clear_stuck_modifiers();
                 }
+                Ok(take) if take.samples.is_empty() => {
+                    // Held long enough but the mic stream never delivered a
+                    // sample — a device problem, unlike a short tap.
+                    logging::log("record stop error: no audio captured");
+                    set_icon(hwnd, IDLE_ICO, "idle");
+                    indicator::hide();
+                    balloon(hwnd, crate::ui::t().mic_error, "no audio captured", true);
+                }
+                Ok(take) => start_transcribing(hwnd, Source::Take(take), false),
             }
         },
         other => PHASE.with(|p| *p.borrow_mut() = other),
@@ -506,35 +545,76 @@ fn on_cancel(hwnd: HWND) {
     }
 }
 
+/// What a transcription worker posts back: the outcome and the upload WAV,
+/// so that a failure can keep the take for a retry.
+struct Done {
+    result: Result<stt::Transcript, String>,
+    wav: Vec<u8>,
+    retry: bool,
+}
+
+/// What to transcribe: the take just recorded, or the WAV kept from a
+/// failed one.
+enum Source {
+    Take(audio::Take),
+    Wav(Vec<u8>),
+}
+
+/// Show the busy state and transcribe `src` on a worker thread. The UI
+/// thread hosts the keyboard hook and must never block on the network.
+fn start_transcribing(hwnd: HWND, src: Source, retry: bool) {
+    set_icon(hwnd, BUSY_ICO, "transcribing");
+    indicator::show_busy();
+    let main = MAIN_HWND.load(Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let (wav, result) = match src {
+            Source::Take(take) => {
+                let wav = take.to_wav();
+                let result = stt::transcribe_wav(&wav);
+                (wav, result)
+            }
+            Source::Wav(wav) => {
+                let result = stt::transcribe_wav(&wav);
+                (wav, result)
+            }
+        };
+        let done = Box::into_raw(Box::new(Done { result, wav, retry }));
+        unsafe {
+            let _ = PostMessageW(
+                HWND(main as *mut core::ffi::c_void),
+                WMAPP_RESULT,
+                WPARAM(0),
+                LPARAM(done as isize),
+            );
+        }
+    });
+    PHASE.with(|p| *p.borrow_mut() = Phase::Busy);
+}
+
 fn on_result(hwnd: HWND, lparam: LPARAM) {
     if lparam.0 == 0 {
         return;
     }
-    let result = unsafe { Box::from_raw(lparam.0 as *mut Result<stt::Transcript, String>) };
+    let Done { result, wav, retry } = unsafe { *Box::from_raw(lparam.0 as *mut Done) };
     set_icon(hwnd, IDLE_ICO, "idle");
     indicator::hide();
     PHASE.with(|p| *p.borrow_mut() = Phase::Idle);
     // The session keys were released a while ago; if anything swallowed the
     // physical key-up (flyout, focus switch), Win is still logically held.
     winutil::clear_stuck_modifiers();
-    match *result {
-        Ok(t) => {
-            if t.text.is_empty() {
-                balloon(
-                    hwnd,
-                    crate::ui::t().empty_title,
-                    crate::ui::t().empty_msg,
-                    true,
-                );
-                return;
+    let texts = crate::ui::t();
+    match result {
+        Ok(t) if !t.text.is_empty() => {
+            if retry {
+                RETAINED.with(|r| *r.borrow_mut() = None);
             }
+            // Tell the user a different model produced this text — quality
+            // may differ.
             if let Some(model) = &t.fell_back_to {
-                // Tell the user the primary model failed and a different one
-                // produced this text — quality may differ.
                 balloon(
                     hwnd,
-                    crate::ui::t().fell_back_title,
-                    &crate::ui::t().fell_back_msg.replace("{m}", model),
+                    texts.fell_back_title,
+                    &texts.fell_back_msg.replace("{m}", model),
                     false,
                 );
             }
@@ -547,30 +627,63 @@ fn on_result(hwnd: HWND, lparam: LPARAM) {
                 }
                 Err(e) => {
                     logging::log(&format!("clipboard error: {e}"));
-                    balloon(hwnd, crate::ui::t().clip_error, &e, true);
+                    balloon(hwnd, texts.clip_error, &e, true);
                 }
             }
         }
-        Err(e) => {
-            logging::log(&format!("transcription error: {e}"));
-            if e.contains("401") {
-                balloon(
-                    hwnd,
-                    crate::ui::t().key_invalid_title,
-                    crate::ui::t().key_invalid_msg,
-                    true,
-                );
-            } else if crate::stt::is_no_key_error(&e) {
-                balloon(
-                    hwnd,
-                    crate::ui::t().key_missing_title,
-                    crate::ui::t().key_missing_msg,
-                    true,
-                );
-            } else {
-                balloon(hwnd, crate::ui::t().failed_title, &e, true);
+        failed => {
+            let (title, msg) = match &failed {
+                Ok(_) => {
+                    logging::log("transcription error: empty text");
+                    (texts.empty_title, texts.empty_msg.to_string())
+                }
+                Err(e) => {
+                    logging::log(&format!("transcription error: {e}"));
+                    if e.contains("401") {
+                        (texts.key_invalid_title, texts.key_invalid_msg.to_string())
+                    } else if stt::is_no_key_error(e) {
+                        (texts.key_missing_title, texts.key_missing_msg.to_string())
+                    } else {
+                        (texts.failed_title, e.clone())
+                    }
+                }
+            };
+            // Keep the take so it can be retried instead of dictated again.
+            let kept = !wav.is_empty();
+            if kept {
+                RETAINED.with(|r| {
+                    *r.borrow_mut() = Some(Retained {
+                        wav,
+                        at: Instant::now(),
+                        in_flight: false,
+                    })
+                });
             }
+            let msg = if kept {
+                format!("{msg}\n{}", texts.retry_hint)
+            } else {
+                msg
+            };
+            balloon(hwnd, title, &msg, true);
         }
+    }
+}
+
+/// Tray or bubble menu: transcribe the kept take again.
+fn on_retry(hwnd: HWND) {
+    let idle = PHASE.with(|p| matches!(&*p.borrow(), Phase::Idle));
+    let wav = if idle { take_for_retry() } else { None };
+    match wav {
+        Some(wav) => {
+            logging::log("retry: transcribing the kept take again");
+            start_transcribing(hwnd, Source::Wav(wav), true);
+        }
+        None => balloon(
+            hwnd,
+            crate::ui::t().busy_title,
+            crate::ui::t().busy_msg,
+            false,
+        ),
     }
 }
 
@@ -601,6 +714,14 @@ fn on_tray(hwnd: HWND, lparam: LPARAM) {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let hmenu = CreatePopupMenu().expect("CreatePopupMenu");
+        if can_retry() {
+            let _ = AppendMenuW(
+                hmenu,
+                MENU_ITEM_FLAGS(MF_STRING),
+                ID_RETRY as usize,
+                PCWSTR(winutil::to_wide(crate::ui::t().menu_retry).as_ptr()),
+            );
+        }
         let _ = AppendMenuW(
             hmenu,
             MENU_ITEM_FLAGS(MF_STRING),
@@ -626,6 +747,7 @@ fn on_tray(hwnd: HWND, lparam: LPARAM) {
         );
         let _ = DestroyMenu(hmenu);
         match cmd.0 {
+            ID_RETRY => on_retry(hwnd),
             ID_SETTINGS => settings::open(hwnd),
             ID_EXIT => {
                 let _ = DestroyWindow(hwnd);

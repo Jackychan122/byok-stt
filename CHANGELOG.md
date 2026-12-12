@@ -5,6 +5,31 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 
 ## [Unreleased]
 
+### Added
+- Retry after a failed transcription: the take is kept in memory and
+  "Retry transcription" appears in the tray and bubble menus for 10 minutes,
+  or until you dictate again. Useful after fixing the API key or the network.
+- Audio is uploaded as 16 kHz mono instead of the microphone's native
+  format: 6x smaller (a 120 s take is 3.8 MB instead of 23 MB, well under
+  the 25 MB multipart cap) and faster to send.
+
+### Changed
+- A slow model no longer ends in a 60 s failure. While the first request is
+  unanswered, a second one is sent after 8 s (the fallback model when one is
+  configured) and a third after 16 s; the first answer wins. The overall
+  budget is 62 s, just past OpenRouter's own 60 s upstream timeout.
+- Failure balloons say what was observed: could not connect, the audio was
+  sent but the model gave no answer within 62 s, DNS lookup failed, or the
+  server's HTTP error. The previous text blamed the network for every
+  timeout.
+- `log.txt` records every attempt with its phases (connect / upload / wait),
+  the model, the audio length and the upload size.
+
+### Fixed
+- The fallback request was sent with the primary model's API key even when a
+  separate fallback key was configured, so a fallback on another provider
+  always failed with HTTP 401.
+
 ## [0.1.5] - 2026-11-20
 
 ### Added

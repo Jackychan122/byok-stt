@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
@@ -26,14 +26,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_POPUP,
 };
 
-use crate::{config, settings};
+use crate::{config, settings, winutil};
 
 const COLOR_REC: usize = 0x00323CE8; // RGB(232,60,50) red: recording
 const COLOR_BUSY: usize = 0x001EB4F0; // RGB(240,180,30) amber: transcribing
 const COLOR_IDLE: usize = 0x005A5A5E; // RGB(94,94,94) gray: idle (always-on mode)
 const COLOR_BG: usize = 0x002D2D2D; // RGB(45,45,48) dark ring
 
-const WMAPP_SETTINGS: usize = 1; // popup menu item id
+const WMAPP_SETTINGS: usize = 1; // popup menu item ids
+const WMAPP_RETRY: usize = 2;
 
 static IND_HWND: AtomicUsize = AtomicUsize::new(0);
 static MAIN_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -351,17 +352,27 @@ fn main_window() -> HWND {
     HWND(MAIN_HWND.load(Ordering::Relaxed) as *mut core::ffi::c_void)
 }
 
-/// Right-click popup menu: Settings.
+/// Right-click popup menu: retry the kept take (while there is one), Settings.
 fn open_menu(hwnd: HWND) {
     unsafe {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let hmenu = CreatePopupMenu().expect("CreatePopupMenu");
+        let texts = crate::ui::t();
+        let retry = crate::tray::can_retry();
+        if retry {
+            let _ = AppendMenuW(
+                hmenu,
+                MENU_ITEM_FLAGS(MF_STRING),
+                WMAPP_RETRY,
+                PCWSTR(winutil::to_wide(texts.menu_retry).as_ptr()),
+            );
+        }
         let _ = AppendMenuW(
             hmenu,
             MENU_ITEM_FLAGS(MF_STRING),
             WMAPP_SETTINGS,
-            w!("Settings"),
+            PCWSTR(winutil::to_wide(texts.menu_settings).as_ptr()),
         );
         let _ = SetFocus(hwnd);
         let _ = SetForegroundWindow(hwnd);
@@ -375,8 +386,10 @@ fn open_menu(hwnd: HWND) {
             None,
         );
         let _ = DestroyMenu(hmenu);
-        if cmd.0 as usize == WMAPP_SETTINGS {
-            settings::open(main_window());
+        match cmd.0 as usize {
+            WMAPP_RETRY if retry => crate::tray::request_retry(),
+            WMAPP_SETTINGS => settings::open(main_window()),
+            _ => {}
         }
         let _ = PostMessageW(hwnd, 0, WPARAM(0), LPARAM(0)); // WM_NULL, dismiss quirk
     }
