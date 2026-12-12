@@ -29,9 +29,13 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 - The fallback request was sent with the primary model's API key even when a
   separate fallback key was configured, so a fallback on another provider
   always failed with HTTP 401.
+- Settings: several labels did not fit their controls and were cut off: the
+  zh-HK "API 基底網址" and "後備 API 金鑰", the English "Fallback provider",
+  "Fallback base URL" and "Fallback API key", and the English always-visible
+  checkbox. The label column is 104 px instead of 84.
 - Settings: the masked API key fields cut off every key longer than 70
   characters (an OpenRouter key has 73), so the end of a pasted key could not
-  be seen. The window is 544 px wide instead of 480 and shows keys of up to 83
+  be seen. The window is 564 px wide instead of 480 and shows keys of up to 83
   characters in full.
 
 ## [0.1.5] - 2026-11-20
