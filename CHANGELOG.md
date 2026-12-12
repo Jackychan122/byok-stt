@@ -5,6 +5,8 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-13
+
 ### Added
 - Retry after a failed transcription: the take is kept in memory and
   "Retry transcription" appears in the tray and bubble menus for 10 minutes,
