@@ -29,6 +29,10 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 - The fallback request was sent with the primary model's API key even when a
   separate fallback key was configured, so a fallback on another provider
   always failed with HTTP 401.
+- Settings: the masked API key fields cut off every key longer than 70
+  characters (an OpenRouter key has 73), so the end of a pasted key could not
+  be seen. The window is 544 px wide instead of 480 and shows keys of up to 83
+  characters in full.
 
 ## [0.1.5] - 2026-11-20
 
